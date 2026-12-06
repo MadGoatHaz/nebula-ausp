@@ -7,16 +7,13 @@
  */
 
 const VignetteShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    offset: { value: 1.0 },
+    darkness: { value: 1.0 },
+  },
 
-	uniforms: {
-
-		'tDiffuse': { value: null },
-		'offset': { value: 1.0 },
-		'darkness': { value: 1.0 }
-
-	},
-
-	vertexShader: /* glsl */`
+  vertexShader: /* glsl */ `
 
 		varying vec2 vUv;
 
@@ -27,7 +24,7 @@ const VignetteShader = {
 
 		}`,
 
-	fragmentShader: /* glsl */`
+  fragmentShader: /* glsl */ `
 
 		uniform float offset;
 		uniform float darkness;
@@ -52,8 +49,7 @@ const VignetteShader = {
 			gl_FragColor = color;
 			*/
 
-		}`
-
+		}`,
 };
 
-export { VignetteShader }; 
+export { VignetteShader };

@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <link rel="icon" type="image/png" href="/nebula-ausp/NebulaLogo.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Nebula - The Universal System Profiler</title>
     <link href="https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;700&display=swap" rel="stylesheet">
@@ -35,6 +36,31 @@
             <div id="submission-buttons">
                 <button id="modal-cancel-btn">Cancel</button>
                 <button id="modal-submit-btn">Submit to Leaderboard</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="share-modal-backdrop" class="hidden">
+        <div id="share-modal">
+            <h2>Share Your Results</h2>
+            <p>Everyone loves a good score. Pick your favorite way to share.</p>
+            <div id="share-card-preview">
+                <!-- Share card (canvas) rendered by src/core/share.js -->
+            </div>
+            <div id="share-link-row">
+                <input type="text" id="share-link-input" readonly>
+                <button id="share-copy-link-btn">Copy Link</button>
+            </div>
+            <div id="share-target-buttons">
+                <button id="share-twitter-btn">Twitter</button>
+                <button id="share-facebook-btn">Facebook</button>
+                <button id="share-linkedin-btn">LinkedIn</button>
+                <button id="share-native-btn" hidden>Share…</button>
+            </div>
+            <div id="share-message" class="modal-message hidden"></div>
+            <div id="share-buttons">
+                <button id="share-download-btn">Download Card (PNG)</button>
+                <button id="share-close-btn">Close</button>
             </div>
         </div>
     </div>

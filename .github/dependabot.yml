@@ -1,0 +1,48 @@
+# Dependabot version-update configuration for nebula-ausp.
+#
+# Merging this file to the default branch automatically activates Dependabot
+# *version updates* (PRs for outdated dependencies). Dependabot *alerts* and
+# *security updates* were enabled on 2026-12-06 via the repository API
+# (PATCH repos/{owner}/{repo} with security_and_analysis[dependabot_security_updates][status]=enabled)
+# — see work/audit/ci_fixes.md for the probe history and the 10 alerts that
+# were surfaced immediately.
+#
+# Config reference:
+# https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+version: 2
+updates:
+  # npm dependencies (root package.json + package-lock.json)
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 10
+    # Bundle all minor+patch updates into a single PR to keep review noise low.
+    # Major bumps and security fixes stay individual — Dependabot always
+    # prioritizes security updates regardless of grouping.
+    groups:
+      npm-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    commit-message:
+      prefix: "deps"
+      prefix-development: "deps-dev"
+      include: "scope"
+
+  # GitHub Actions referenced by .github/workflows/deploy.yml.
+  # Keeps the SHA-pinned action references current (supply-chain hygiene);
+  # recommended by work/audit/github_health_report.md §12.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Etc/UTC"
+    commit-message:
+      prefix: "ci"
+      include: "scope"

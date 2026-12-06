@@ -1,0 +1,18 @@
+# Build output
+dist/
+
+# Dependencies
+node_modules/
+
+# Stale duplicate scaffold (pending deletion per audit)
+nebula-ausp-fresh/
+
+# Working notes / audit scratch (not shipped code)
+work/
+
+# Generated data + lockfiles
+leaderboard.db
+package-lock.json
+
+# Static assets
+public/

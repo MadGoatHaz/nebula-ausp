@@ -26,3 +26,6 @@ dist-ssr
 # User-generated data
 leaderboard-data.json
 leaderboard.db
+
+# Test coverage output
+coverage

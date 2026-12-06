@@ -1,146 +1,230 @@
-import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { FilmShader } from './FilmShader.js';
-import { VignetteShader } from './VignetteShader.js';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import * as THREE from "three";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
+import { FilmShader } from "./FilmShader.js";
+import { VignetteShader } from "./VignetteShader.js";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 const STAR_COUNT = 2000; // Reduced significantly to improve performance
 const JET_PARTICLE_COUNT = 8000;
 
+// --- PIXEL RATIO MANAGEMENT (audit P-H2) ---
+// Cap the device pixel ratio: on 3x/4x displays the unclamped ratio meant
+// 9-16x the CSS-pixel fill-rate through the ~13-pass post-processing chain
+// and the nebula noise shaders. 2x keeps Retina-class sharpness with a
+// bounded cost. `adaptiveScaleIndex` additionally steps resolution down
+// under sustained load (driven from main.js, disabled during benchmark runs
+// so scores stay comparable).
+export const MAX_PIXEL_RATIO = 2;
+const ADAPTIVE_SCALE_STEPS = [1, 0.75, 0.5];
+let adaptiveScaleIndex = 0;
+
+function currentPixelRatio() {
+  const base = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
+  return Math.max(base * ADAPTIVE_SCALE_STEPS[adaptiveScaleIndex], 0.5);
+}
+
 export function createScene(gui) {
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 10.0, 40000); // Increased near plane to reduce depth precision issues
-    camera.position.set(0, 1000, 2500);
-    const renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        precision: 'highp', // Use high precision for shaders
-        powerPreference: 'high-performance'
-    });
-    renderer.setPixelRatio(window.devicePixelRatio);
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    
-    // Enable extensions for better performance
-    const gl = renderer.getContext();
-    if (gl) {
-        gl.disable(gl.DITHER); // Disable dithering for benchmark consistency
-        
-        // Enable anisotropic filtering if available
-        const anisotropyExt = gl.getExtension('EXT_texture_filter_anisotropic');
-        if (anisotropyExt) {
-            // Will set anisotropy on textures when created
-        }
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(
+    75,
+    window.innerWidth / window.innerHeight,
+    10.0,
+    40000
+  ); // Increased near plane to reduce depth precision issues
+  camera.position.set(0, 1000, 2500);
+  const renderer = new THREE.WebGLRenderer({
+    // Audit P-H1: `antialias: true` was dead weight — RenderPass draws the
+    // scene into the EffectComposer render target, so canvas MSAA never
+    // applied to the composited output while still allocating a multisampled
+    // default framebuffer (memory/bandwidth cost, zero visual benefit). The
+    // bloom/film chain softens edges anyway.
+    precision: "highp", // Use high precision for shaders
+    powerPreference: "high-performance",
+  });
+  // Audit P-H2: clamp devicePixelRatio (was unclamped: 4-16x fill-rate on
+  // hi-dpi). Re-read on monitor change via the dppx watcher + onResize below.
+  renderer.setPixelRatio(currentPixelRatio());
+  renderer.setSize(window.innerWidth, window.innerHeight);
+
+  // Audit P-H2: devicePixelRatio was never re-read after startup — moving
+  // the window to a monitor with a different DPR kept the stale ratio.
+  // Re-clamp on resize AND on an exact-dppx media-query change (fires when
+  // the display's pixel ratio actually changes, with or without a resize).
+  let dprMediaQuery = null;
+  function onDevicePixelRatioChange() {
+    applyPixelRatio();
+    armDprWatch();
+  }
+  function armDprWatch() {
+    if (dprMediaQuery && typeof dprMediaQuery.removeEventListener === "function") {
+      dprMediaQuery.removeEventListener("change", onDevicePixelRatioChange);
     }
-    
-    // Create a separate renderer for stars to avoid flickering
-    const starRenderer = new THREE.WebGLRenderer({
-        antialias: true,
-        alpha: true,
-        depth: false,
-        stencil: false
-    });
-    starRenderer.setPixelRatio(window.devicePixelRatio);
-    starRenderer.setSize(window.innerWidth, window.innerHeight);
-    starRenderer.domElement.style.position = 'fixed';
-    starRenderer.domElement.style.top = '0';
-    starRenderer.domElement.style.left = '0';
-    starRenderer.domElement.style.zIndex = '-2'; // Behind main renderer
-    starRenderer.domElement.style.pointerEvents = 'none'; // Stars don't capture mouse events
+    dprMediaQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    if (dprMediaQuery && typeof dprMediaQuery.addEventListener === "function") {
+      dprMediaQuery.addEventListener("change", onDevicePixelRatioChange);
+    }
+  }
+  armDprWatch();
 
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.2);
-    scene.add(ambientLight);
+  // Enable extensions for better performance
+  const gl = renderer.getContext();
+  if (gl) {
+    gl.disable(gl.DITHER); // Disable dithering for benchmark consistency
 
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
+    // Enable anisotropic filtering if available
+    const anisotropyExt = gl.getExtension("EXT_texture_filter_anisotropic");
+    if (anisotropyExt) {
+      // Will set anisotropy on textures when created
+    }
+  }
 
-    const composer = new EffectComposer(renderer);
-    composer.addPass(new RenderPass(scene, camera));
+  // Audit P-M2 (removed while fixing P-H1/P-H2): this second WebGLRenderer
+  // was dead — its canvas was never appended to the document, nothing was
+  // ever rendered into it (stars live in the main scene as THREE.Points),
+  // and it carried the same wasted `antialias: true` + unclamped
+  // devicePixelRatio. A live GL context with its own framebuffer serving
+  // nothing; deleted outright.
 
-    const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.0, 0.4, 0.1);
-    composer.addPass(bloomPass);
+  const ambientLight = new THREE.AmbientLight(0xffffff, 0.2);
+  scene.add(ambientLight);
 
-    const filmPass = new ShaderPass(FilmShader);
-    composer.addPass(filmPass);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
 
-    const vignettePass = new ShaderPass(VignetteShader);
-    composer.addPass(vignettePass);
+  const composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
 
-    // GUI
-    gui.hide(); // Hide the GUI by default
-    const postprocessingFolder = gui.addFolder('Post-Processing');
-    postprocessingFolder.add(bloomPass, 'strength', 0.0, 3.0).name('Bloom');
-    
-    const filmFolder = postprocessingFolder.addFolder('Film Grain');
-    filmFolder.add(filmPass.uniforms.nIntensity, 'value', 0, 1).name('Noise Intensity');
-    filmFolder.add(filmPass.uniforms.sIntensity, 'value', 0, 1).name('Scanline Intensity');
-    filmFolder.add(filmPass.uniforms.sCount, 'value', 0, 4096).name('Scanline Count');
-    filmPass.uniforms.grayscale.value = 0;
+  const bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(window.innerWidth, window.innerHeight),
+    1.0,
+    0.4,
+    0.1
+  );
+  composer.addPass(bloomPass);
 
-    const vignetteFolder = postprocessingFolder.addFolder('Vignette');
-    vignetteFolder.add(vignettePass.uniforms.offset, 'value', 0, 2).name('Offset');
-    vignetteFolder.add(vignettePass.uniforms.darkness, 'value', 0, 2).name('Darkness');
+  const filmPass = new ShaderPass(FilmShader);
+  composer.addPass(filmPass);
 
-    const blackHoleMesh = new THREE.Mesh(new THREE.SphereGeometry(100, 32, 32), new THREE.MeshBasicMaterial({ color: 0x000000 }));
-    scene.add(blackHoleMesh);
+  const vignettePass = new ShaderPass(VignetteShader);
+  composer.addPass(vignettePass);
 
-    const starGeometry = new THREE.BufferGeometry();
-    const starPositions = [];
-    for (let i = 0; i < STAR_COUNT; i++) { starPositions.push(THREE.MathUtils.randFloatSpread(30000), THREE.MathUtils.randFloatSpread(30000), THREE.MathUtils.randFloatSpread(30000)); }
-    starGeometry.setAttribute('position', new THREE.Float32BufferAttribute(starPositions, 3));
-    
-    const starMaterial = new THREE.PointsMaterial({
-        color: 0x888888,
-        size: 2.0,
-        sizeAttenuation: false, // Keep stars the same size regardless of distance
-        depthWrite: false, // Don't write to depth buffer to avoid z-fighting
-        depthTest: false, // Don't do depth testing for stars to ensure they're always visible
-        transparent: true,
-        blending: THREE.AdditiveBlending // Use additive blending to reduce flickering
-    });
-    
-    const stars = new THREE.Points(starGeometry, starMaterial);
-    stars.renderOrder = -10; // Render stars first to ensure they're always visible
-    scene.add(stars);
-    
-    // Add conservative depth offset to reduce z-fighting
-    stars.onBeforeRender = function(renderer, scene, camera, geometry, material, group) {
-        const gl = renderer.getContext();
-        gl.enable(gl.POLYGON_OFFSET_POINT);
-        gl.polygonOffset(-1, -1);
-    };
-    stars.onAfterRender = function(renderer, scene, camera, geometry, material, group) {
-        const gl = renderer.getContext();
-        gl.disable(gl.POLYGON_OFFSET_POINT);
-    };
-    
-    // Add a method to update star positions for a subtle animation effect
-    let starTime = 0;
-    const updateStars = (deltaTime) => {
-        starTime += deltaTime * 0.1;
-        // Simple star twinkle effect
-        const colors = starGeometry.attributes.color ? starGeometry.attributes.color.array : null;
-        if (colors) {
-            for (let i = 0; i < STAR_COUNT; i++) {
-                const idx = i * 3;
-                const twinkle = 0.8 + 0.2 * Math.sin(starTime + i * 0.1);
-                colors[idx] = 0.88 * twinkle;     // R
-                colors[idx + 1] = 0.88 * twinkle; // G
-                colors[idx + 2] = 0.88 * twinkle; // B
-            }
-            starGeometry.attributes.color.needsUpdate = true;
-        }
-    };
-    
-    const photonRing = new THREE.Mesh(new THREE.RingGeometry(105, 115, 128), new THREE.MeshBasicMaterial({ color: 0xffaa00, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.8 }));
-    photonRing.rotation.x = Math.PI / 2;
-    scene.add(photonRing);
+  // Audit P-H2: single place that pushes the current (clamped, possibly
+  // adaptively scaled) pixel ratio to the renderer AND the composer —
+  // EffectComposer caches its own pixel ratio, so both must move together
+  // or the render targets drift out of sync with the canvas drawing buffer.
+  function applyPixelRatio() {
+    const ratio = currentPixelRatio();
+    renderer.setPixelRatio(ratio); // resizes the drawing buffer
+    composer.setPixelRatio(ratio); // re-sizes RTs + passes (setSize internally)
+  }
 
-    const diskMaterial = new THREE.ShaderMaterial({
-        uniforms: { uTime: { value: 0 } },
-        vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-        fragmentShader: `
+  // Adaptive-resolution hooks for main.js (audit P-H2, optional enhancement).
+  function setAdaptiveScaleIndex(index) {
+    const clamped = Math.max(0, Math.min(ADAPTIVE_SCALE_STEPS.length - 1, index | 0));
+    if (clamped === adaptiveScaleIndex) return;
+    adaptiveScaleIndex = clamped;
+    applyPixelRatio();
+  }
+
+  function getAdaptiveScaleIndex() {
+    return adaptiveScaleIndex;
+  }
+
+  // GUI
+  gui.hide(); // Hide the GUI by default
+  const postprocessingFolder = gui.addFolder("Post-Processing");
+  postprocessingFolder.add(bloomPass, "strength", 0.0, 3.0).name("Bloom");
+
+  const filmFolder = postprocessingFolder.addFolder("Film Grain");
+  filmFolder.add(filmPass.uniforms.nIntensity, "value", 0, 1).name("Noise Intensity");
+  filmFolder.add(filmPass.uniforms.sIntensity, "value", 0, 1).name("Scanline Intensity");
+  filmFolder.add(filmPass.uniforms.sCount, "value", 0, 4096).name("Scanline Count");
+  filmPass.uniforms.grayscale.value = 0;
+
+  const vignetteFolder = postprocessingFolder.addFolder("Vignette");
+  vignetteFolder.add(vignettePass.uniforms.offset, "value", 0, 2).name("Offset");
+  vignetteFolder.add(vignettePass.uniforms.darkness, "value", 0, 2).name("Darkness");
+
+  const blackHoleMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(100, 32, 32),
+    new THREE.MeshBasicMaterial({ color: 0x000000 })
+  );
+  scene.add(blackHoleMesh);
+
+  const starGeometry = new THREE.BufferGeometry();
+  const starPositions = [];
+  for (let i = 0; i < STAR_COUNT; i++) {
+    starPositions.push(
+      THREE.MathUtils.randFloatSpread(30000),
+      THREE.MathUtils.randFloatSpread(30000),
+      THREE.MathUtils.randFloatSpread(30000)
+    );
+  }
+  starGeometry.setAttribute("position", new THREE.Float32BufferAttribute(starPositions, 3));
+
+  const starMaterial = new THREE.PointsMaterial({
+    color: 0x888888,
+    size: 2.0,
+    sizeAttenuation: false, // Keep stars the same size regardless of distance
+    depthWrite: false, // Don't write to depth buffer to avoid z-fighting
+    depthTest: false, // Don't do depth testing for stars to ensure they're always visible
+    transparent: true,
+    blending: THREE.AdditiveBlending, // Use additive blending to reduce flickering
+  });
+
+  const stars = new THREE.Points(starGeometry, starMaterial);
+  stars.renderOrder = -10; // Render stars first to ensure they're always visible
+  scene.add(stars);
+
+  // Add conservative depth offset to reduce z-fighting
+  stars.onBeforeRender = function (renderer, _scene, _camera, _geometry, _material, _group) {
+    const gl = renderer.getContext();
+    gl.enable(gl.POLYGON_OFFSET_POINT);
+    gl.polygonOffset(-1, -1);
+  };
+  stars.onAfterRender = function (renderer, _scene, _camera, _geometry, _material, _group) {
+    const gl = renderer.getContext();
+    gl.disable(gl.POLYGON_OFFSET_POINT);
+  };
+
+  // Add a method to update star positions for a subtle animation effect
+  let starTime = 0;
+  const updateStars = (deltaTime) => {
+    starTime += deltaTime * 0.1;
+    // Simple star twinkle effect
+    const colors = starGeometry.attributes.color ? starGeometry.attributes.color.array : null;
+    if (colors) {
+      for (let i = 0; i < STAR_COUNT; i++) {
+        const idx = i * 3;
+        const twinkle = 0.8 + 0.2 * Math.sin(starTime + i * 0.1);
+        colors[idx] = 0.88 * twinkle; // R
+        colors[idx + 1] = 0.88 * twinkle; // G
+        colors[idx + 2] = 0.88 * twinkle; // B
+      }
+      starGeometry.attributes.color.needsUpdate = true;
+    }
+  };
+
+  const photonRing = new THREE.Mesh(
+    new THREE.RingGeometry(105, 115, 128),
+    new THREE.MeshBasicMaterial({
+      color: 0xffaa00,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      opacity: 0.8,
+    })
+  );
+  photonRing.rotation.x = Math.PI / 2;
+  scene.add(photonRing);
+
+  const diskMaterial = new THREE.ShaderMaterial({
+    uniforms: { uTime: { value: 0 } },
+    vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
             varying vec2 vUv; uniform float uTime;
             vec3 permute(vec3 x) { return mod(((x*34.0)+1.0)*x, 289.0); }
             float snoise(vec2 v) {
@@ -165,71 +249,101 @@ export function createScene(gui) {
                 float falloff = 1.0 - smoothstep(0.4, 0.5, dist);
                 gl_FragColor = vec4(color, falloff);
             }`,
-        transparent: true, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false
-    });
-    const accretionDisk = new THREE.Mesh(new THREE.RingGeometry(120, 400, 128), diskMaterial);
-    accretionDisk.rotation.x = Math.PI / 2;
-    scene.add(accretionDisk);
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const accretionDisk = new THREE.Mesh(new THREE.RingGeometry(120, 400, 128), diskMaterial);
+  accretionDisk.rotation.x = Math.PI / 2;
+  scene.add(accretionDisk);
 
-    const jetGeometry = new THREE.BufferGeometry();
-    // Initialize jet positions correctly so they start at the black hole poles
-    const jetPositions = new Float32Array(JET_PARTICLE_COUNT * 3);
-    for (let i = 0; i < JET_PARTICLE_COUNT; i++) {
-        const idx = i * 3;
-        jetPositions[idx] = 0;     // x
-        jetPositions[idx + 1] = 0; // y (will be set to ±110 in updateJets)
-        jetPositions[idx + 2] = 0; // z
-    }
-    jetGeometry.setAttribute('position', new THREE.Float32BufferAttribute(jetPositions, 3));
-    const jetMaterial = new THREE.PointsMaterial({
-        color: 0x00aaff,
-        size: 3.5,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        depthTest: true,
-        opacity: 0.7,
-        transparent: true,
-        sizeAttenuation: true // Enable size attenuation for better depth perception
-    });
-    const jets = new THREE.Points(jetGeometry, jetMaterial);
-    jets.renderOrder = 5; // Render jets after stars but before main particles
-    scene.add(jets);
-    
-    // Add conservative depth offset to reduce z-fighting for jets
-    jets.onBeforeRender = function(renderer, scene, camera, geometry, material, group) {
-        const gl = renderer.getContext();
-        gl.enable(gl.POLYGON_OFFSET_POINT);
-        gl.polygonOffset(-0.5, -0.5);
-    };
-    jets.onAfterRender = function(renderer, scene, camera, geometry, material, group) {
-        const gl = renderer.getContext();
-        gl.disable(gl.POLYGON_OFFSET_POINT);
-    };
-    
-    const jetParticles = Array.from({ length: JET_PARTICLE_COUNT }, () => ({ velocity: new THREE.Vector3(), lifetime: 0, initialLifetime: 1 }));
+  const jetGeometry = new THREE.BufferGeometry();
+  // Initialize jet positions correctly so they start at the black hole poles
+  const jetPositions = new Float32Array(JET_PARTICLE_COUNT * 3);
+  for (let i = 0; i < JET_PARTICLE_COUNT; i++) {
+    const idx = i * 3;
+    jetPositions[idx] = 0; // x
+    jetPositions[idx + 1] = 0; // y (will be set to ±110 in updateJets)
+    jetPositions[idx + 2] = 0; // z
+  }
+  jetGeometry.setAttribute("position", new THREE.Float32BufferAttribute(jetPositions, 3));
+  const jetMaterial = new THREE.PointsMaterial({
+    color: 0x00aaff,
+    size: 3.5,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    depthTest: true,
+    opacity: 0.7,
+    transparent: true,
+    sizeAttenuation: true, // Enable size attenuation for better depth perception
+  });
+  const jets = new THREE.Points(jetGeometry, jetMaterial);
+  jets.renderOrder = 5; // Render jets after stars but before main particles
+  scene.add(jets);
 
-    const moon = new THREE.Mesh( new THREE.SphereGeometry(20, 32, 32), new THREE.MeshStandardMaterial({ color: 0x00ff88, emissive: 0x00ff88, emissiveIntensity: 2 }) );
-    scene.add(moon);
+  // Add conservative depth offset to reduce z-fighting for jets
+  jets.onBeforeRender = function (renderer, _scene, _camera, _geometry, _material, _group) {
+    const gl = renderer.getContext();
+    gl.enable(gl.POLYGON_OFFSET_POINT);
+    gl.polygonOffset(-0.5, -0.5);
+  };
+  jets.onAfterRender = function (renderer, _scene, _camera, _geometry, _material, _group) {
+    const gl = renderer.getContext();
+    gl.disable(gl.POLYGON_OFFSET_POINT);
+  };
 
-    const nebulaMaterials = [];
-    const nebulaColors = [
-        { color1: new THREE.Color(0x0d0033), color2: new THREE.Color(0x1a0066) },
-        { color1: new THREE.Color(0x330033), color2: new THREE.Color(0x4d004d) },
-        { color1: new THREE.Color(0x660066), color2: new THREE.Color(0x800080) }
-    ];
-    const nebulaSpeeds = [0.02, 0.03, 0.04];
-    const nebulaScales = [0.00015, 0.0002, 0.00025];
+  const jetParticles = Array.from({ length: JET_PARTICLE_COUNT }, () => ({
+    velocity: new THREE.Vector3(),
+    lifetime: 0,
+    initialLifetime: 1,
+  }));
 
-    for (let i = 0; i < 3; i++) {
-        const material = new THREE.ShaderMaterial({
-            uniforms: {
-                uTime: { value: 0 },
-                uSpeed: { value: nebulaSpeeds[i] },
-                uScale: { value: nebulaScales[i] },
-                uColor1: { value: nebulaColors[i].color1 },
-                uColor2: { value: nebulaColors[i].color2 }
-            },
-            vertexShader: `
+  const moon = new THREE.Mesh(
+    new THREE.SphereGeometry(20, 32, 32),
+    new THREE.MeshStandardMaterial({ color: 0x00ff88, emissive: 0x00ff88, emissiveIntensity: 2 })
+  );
+  scene.add(moon);
+
+  const nebulaMaterials = [];
+  // Mesh handles for the nebula shells. Visibility is an Object3D property
+  // (Mesh.visible), NOT a Material property — the benchmark controller needs
+  // these meshes to isolate stages by hiding the heavy nebula geometry.
+  const nebulaMeshes = [];
+  // Audit P-H4: reduced from 3 full-screen shells to 2. Every shell ran a
+  // per-pixel 3D simplex noise + pow() across the whole viewport with
+  // additive overdraw, animated every frame. The middle (purple) shell is
+  // dropped; the outer (deep blue) + inner (magenta) shells still bracket
+  // the palette and their additive overlap approximates the lost transition
+  // band. ~1/3 of nebula fragment-shader cost removed, no structural change
+  // (benchmark stage isolation iterates nebulaMeshes generically).
+  const nebulaShells = [
+    {
+      radius: 20000,
+      speed: 0.02,
+      scale: 0.00015,
+      color1: new THREE.Color(0x0d0033),
+      color2: new THREE.Color(0x1a0066),
+    },
+    {
+      radius: 10000,
+      speed: 0.04,
+      scale: 0.00025,
+      color1: new THREE.Color(0x660066),
+      color2: new THREE.Color(0x800080),
+    },
+  ];
+
+  for (const shell of nebulaShells) {
+    const material = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uSpeed: { value: shell.speed },
+        uScale: { value: shell.scale },
+        uColor1: { value: shell.color1 },
+        uColor2: { value: shell.color2 },
+      },
+      vertexShader: `
                 varying vec3 vWorldPosition;
                 void main() {
                     vec4 worldPosition = modelMatrix * vec4(position, 1.0);
@@ -237,7 +351,7 @@ export function createScene(gui) {
                     gl_Position = projectionMatrix * viewMatrix * worldPosition;
                 }
             `,
-            fragmentShader: `
+      fragmentShader: `
                 uniform float uTime;
                 uniform float uSpeed;
                 uniform float uScale;
@@ -300,22 +414,53 @@ export function createScene(gui) {
                     gl_FragColor = vec4(color, noise * 0.5);
                 }
             `,
-            side: THREE.BackSide,
-            transparent: true,
-            blending: THREE.AdditiveBlending
-        });
-        nebulaMaterials.push(material);
-        const nebula = new THREE.Mesh(new THREE.SphereGeometry(20000 - i * 5000, 32, 32), material);
-        scene.add(nebula);
-    }
+      side: THREE.BackSide,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+    });
+    nebulaMaterials.push(material);
+    const nebula = new THREE.Mesh(new THREE.SphereGeometry(shell.radius, 32, 32), material);
+    nebulaMeshes.push(nebula);
+    scene.add(nebula);
+  }
 
-    function onResize() {
-        camera.aspect = window.innerWidth / window.innerHeight;
-        camera.updateProjectionMatrix();
-        renderer.setSize(window.innerWidth, window.innerHeight);
-        composer.setSize(window.innerWidth, window.innerHeight);
-    }
-    window.addEventListener('resize', onResize);
-    
-    return { scene, camera, renderer, composer, controls, accretionDisk, diskMaterial, jets, jetParticles, moon, nebulaMaterials, filmPass, vignettePass, gui, stars, updateStars };
+  function onResize() {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    applyPixelRatio(); // re-clamp in case the monitor's DPR changed (P-H2)
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    composer.setSize(window.innerWidth, window.innerHeight);
+  }
+  window.addEventListener("resize", onResize);
+
+  // Return the composer AND its individual passes (bloom/film/vignette) so
+  // consumers can toggle post-processing per pass (Pass.enabled) instead of
+  // the non-existent `composer.enabled`. Also return nebulaMeshes so heavy
+  // visuals can be hidden via Mesh.visible during CPU-isolated stages.
+  // Pixel-ratio hooks (audit P-H2) let main.js drive adaptive resolution
+  // downscaling under sustained load, gated off during benchmark runs.
+  return {
+    scene,
+    camera,
+    renderer,
+    composer,
+    bloomPass,
+    controls,
+    accretionDisk,
+    diskMaterial,
+    jets,
+    jetParticles,
+    moon,
+    nebulaMaterials,
+    nebulaMeshes,
+    filmPass,
+    vignettePass,
+    gui,
+    stars,
+    updateStars,
+    applyPixelRatio,
+    getAdaptiveScaleIndex,
+    setAdaptiveScaleIndex,
+    adaptiveScaleCount: ADAPTIVE_SCALE_STEPS.length,
+  };
 }

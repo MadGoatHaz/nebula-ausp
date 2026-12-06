@@ -1,4 +1,16 @@
-# Simple workflow for deploying static content to GitHub Pages
+# Deploy static content to GitHub Pages, gated behind lint/format/test checks.
+#
+# Changes 2026-12-06 (CI-FIX-01, audit github_health_report §11-§12):
+# - NEW `ci` job: lint + format:check + test:run must pass before deploy
+#   (deploy.yml previously built and shipped straight from source).
+# - `npm install` -> `npm ci` (lockfile-faithful, reproducible installs).
+# - Retry-loop bug fixed: exhausted retries now exit 1 (the old loop fell
+#   through to `sleep 10`, whose exit status 0 masked install failures).
+# - Node 20 -> 26 (matches local dev; Node 20 hit EOL 2026-04).
+# - `timeout-minutes` added to both jobs (default is 360).
+# - All actions SHA-pinned (latest patch of the previous major; version tag
+#   kept as a comment). The github-actions Dependabot ecosystem in
+#   .github/dependabot.yml keeps the pins current.
 name: Deploy static content to Pages
 
 on:
@@ -21,35 +33,77 @@ concurrency:
   group: "pages"
   cancel-in-progress: false
 
+env:
+  # Match the local dev environment (Node 26.x; Node 20 is EOL since 2026-04).
+  NODE_VERSION: "26"
+
 jobs:
-  # Single deploy job since we're just deploying
+  # Quality gate: lint, formatting, and tests must pass before anything is
+  # built or deployed. Runs on the same lockfile-faithful install the deploy
+  # job uses, so a green ci job means the deploy steps cannot fail on drift.
+  ci:
+    name: Lint & test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "npm"
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Format check
+        run: npm run format:check
+      - name: Test
+        run: npm run test:run
+
   deploy:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: ci
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 20
-          cache: 'npm'
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "npm"
       - name: Install dependencies
         run: |
+          # Retry up to 3 times for transient registry/network failures.
+          # Each attempt either exits the step successfully or sleeps and
+          # retries; if ALL attempts fail the step MUST exit 1.
+          # BUGFIX: the old loop (`npm install && break || sleep 10`) ended
+          # with `sleep 10` whose exit status 0 masked total install failure,
+          # so the build step failed later with a misleading "vite: not found"
+          # error instead of the real cause (audit github_health_report §11.1).
           for i in 1 2 3; do
-            npm install && break || sleep 10
+            if npm ci; then
+              exit 0
+            fi
+            echo "::warning::npm ci attempt $i failed; retrying in 10s"
+            sleep 10
           done
+          echo "::error::npm ci failed after 3 attempts"
+          exit 1
       - name: Build
         run: npm run build
       - name: Setup Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           # Upload dist repository
           path: './dist'
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4 
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
